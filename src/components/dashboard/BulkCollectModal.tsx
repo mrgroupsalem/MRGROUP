@@ -238,8 +238,9 @@ export default function BulkCollectModal({
           totalCollectedAmount += customerPaidThisBatch
 
           const finalBalance = Math.max(0, totalLoanAmount - collectedSoFar)
-          if (finalBalance <= 0) {
-            await supabase.from('loans').update({ status: 'closed' }).eq('id', loan.id)
+          // Auto-close loan when fully paid with Rs. 5 tolerance
+          if (finalBalance <= 5) {
+            await supabase.from('loans').update({ status: 'closed', updated_at: new Date().toISOString() }).eq('id', loan.id)
           }
 
           // If all dues for this loan are now paid, remove from pending_customers table

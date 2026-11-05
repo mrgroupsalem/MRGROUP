@@ -453,6 +453,21 @@
     }
   }
 
+  @keyframes shakeGlow {
+    0%, 100% {
+      transform: translateX(0);
+      box-shadow: 0 0 0 0 rgba(239, 68, 68, 0);
+    }
+    20%, 60% {
+      transform: translateX(-5px);
+      box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.25);
+    }
+    40%, 80% {
+      transform: translateX(5px);
+      box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.25);
+    }
+  }
+
   .animate-id-glow {
     animation: idGlowFlip 0.5s cubic-bezier(0.16, 1, 0.3, 1);
   }
@@ -461,9 +476,14 @@
     animation: slideUpHint 0.35s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
+  .animate-shake-glow {
+    animation: shakeGlow 0.45s ease-in-out;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .animate-id-glow,
-    .animate-slide-up-hint {
+    .animate-slide-up-hint,
+    .animate-shake-glow {
       animation: none !important;
       transform: none !important;
     }

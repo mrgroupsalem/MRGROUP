@@ -100,6 +100,12 @@ export function useDashboardData() {
       })
       .subscribe()
 
+    const handleStatusUpdated = () => {
+      fetchDashboardData()
+    }
+    window.addEventListener('loan-status-updated', handleStatusUpdated)
+    window.addEventListener('refresh-loans-data', handleStatusUpdated)
+
     // 3. Fallback polling
     const interval = setInterval(() => {
       fetchDashboardData()
@@ -107,6 +113,8 @@ export function useDashboardData() {
 
     return () => {
       if (bc) bc.close()
+      window.removeEventListener('loan-status-updated', handleStatusUpdated)
+      window.removeEventListener('refresh-loans-data', handleStatusUpdated)
       clearInterval(interval)
       supabase.removeChannel(channel)
     }

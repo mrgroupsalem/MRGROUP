@@ -191,6 +191,17 @@ export default function LoanManagement({ onBack }: LoanManagementProps) {
 
   useEffect(() => {
     loadData()
+
+    const handleRefresh = () => {
+      loadData()
+    }
+    window.addEventListener('loan-status-updated', handleRefresh)
+    window.addEventListener('refresh-loans-data', handleRefresh)
+
+    return () => {
+      window.removeEventListener('loan-status-updated', handleRefresh)
+      window.removeEventListener('refresh-loans-data', handleRefresh)
+    }
   }, [])
 
   // Unique leaders for filter dropdown
@@ -574,13 +585,18 @@ export default function LoanManagement({ onBack }: LoanManagementProps) {
                     {formatCurrency(loan.amount)}
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap">
-                    <span className={
-                      loan.status === 'active' ? 'badge-active' :
-                      loan.status === 'closed' ? 'badge-closed' : 'badge-pending'
-                    }>
-                      <span className={`w-1.5 h-1.5 rounded-full ${loan.status === 'active' ? 'bg-emerald-500' : loan.status === 'closed' ? 'bg-slate-400' : 'bg-amber-500'}`}></span>
-                      {loan.status.charAt(0).toUpperCase() + loan.status.slice(1)}
-                    </span>
+                    {(() => {
+                      const st = (loan.status || 'active').toLowerCase()
+                      return (
+                        <span className={
+                          st === 'active' ? 'badge-active' :
+                          st === 'closed' ? 'badge-closed' : 'badge-pending'
+                        }>
+                          <span className={`w-1.5 h-1.5 rounded-full ${st === 'active' ? 'bg-emerald-500' : st === 'closed' ? 'bg-slate-400' : 'bg-amber-500'}`}></span>
+                          {st.charAt(0).toUpperCase() + st.slice(1)}
+                        </span>
+                      )
+                    })()}
                   </td>
                   <td className={`px-6 py-4 whitespace-nowrap text-sm ${isEmergencyLoan(loan) ? 'text-red-800' : 'text-gray-900'}`}>
                     {formatDate(loan.start_date)}
@@ -640,26 +656,31 @@ export default function LoanManagement({ onBack }: LoanManagementProps) {
                   <span className="font-mono font-bold text-xs text-blue-900">
                     {getLoanDisplayId(loan)}
                   </span>
-                  <span
-                    className={
-                      loan.status === 'active'
-                        ? 'badge-active'
-                        : loan.status === 'closed'
-                        ? 'badge-closed'
-                        : 'badge-pending'
-                    }
-                  >
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full ${
-                        loan.status === 'active'
-                          ? 'bg-emerald-500'
-                          : loan.status === 'closed'
-                          ? 'bg-slate-400'
-                          : 'bg-amber-500'
-                      }`}
-                    ></span>
-                    {loan.status}
-                  </span>
+                  {(() => {
+                    const st = (loan.status || 'active').toLowerCase()
+                    return (
+                      <span
+                        className={
+                          st === 'active'
+                            ? 'badge-active'
+                            : st === 'closed'
+                            ? 'badge-closed'
+                            : 'badge-pending'
+                        }
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            st === 'active'
+                              ? 'bg-emerald-500'
+                              : st === 'closed'
+                              ? 'bg-slate-400'
+                              : 'bg-amber-500'
+                          }`}
+                        ></span>
+                        {st.charAt(0).toUpperCase() + st.slice(1)}
+                      </span>
+                    )
+                  })()}
                 </div>
                 <span className="text-sm font-black font-mono text-slate-900">
                   {formatCurrency(loan.amount)}
@@ -762,6 +783,11 @@ export default function LoanManagement({ onBack }: LoanManagementProps) {
             setShowEditModal(false)
             setLoanToEdit(null)
             loadData()
+          }}
+          onGoToCollect={(loan) => {
+            setShowEditModal(false)
+            setLoanToEdit(null)
+            openCustomerProfile(loan.customer_id, loan)
           }}
         />
       )}

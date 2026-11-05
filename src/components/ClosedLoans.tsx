@@ -57,6 +57,17 @@ export default function ClosedLoans({ onBack }: { onBack: () => void }) {
 
   useEffect(() => {
     loadClosedLoans()
+
+    const handleRefresh = () => {
+      loadClosedLoans()
+    }
+    window.addEventListener('loan-status-updated', handleRefresh)
+    window.addEventListener('refresh-loans-data', handleRefresh)
+
+    return () => {
+      window.removeEventListener('loan-status-updated', handleRefresh)
+      window.removeEventListener('refresh-loans-data', handleRefresh)
+    }
   }, [])
 
   const showNotification = (message: string, type: 'success' | 'info' | 'error' = 'info') => {
@@ -721,6 +732,10 @@ Generated on: ${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })
             showNotification('Closed loan record updated successfully!', 'success')
             setEditingLoan(null)
             loadClosedLoans()
+          }}
+          onGoToCollect={(loan) => {
+            setEditingLoan(null)
+            openCustomerProfile(loan.customer_id, loan)
           }}
         />
       )}

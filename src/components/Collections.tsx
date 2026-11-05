@@ -412,11 +412,11 @@ This will remove the customer from pending list.`
         return
       }
 
-      // Check if loan should be closed (remaining balance = 0)
-      if (remainingBalance <= 0) {
+      // Check if loan should be closed (with Rs. 5 tolerance)
+      if (remainingBalance <= 5) {
         const { error: closeError } = await supabase
           .from('loans')
-          .update({ status: 'closed' })
+          .update({ status: 'closed', updated_at: new Date().toISOString() })
           .eq('id', loanId)
         
         if (closeError) {
@@ -537,11 +537,11 @@ This will remove the customer from pending list.`
         if (collectionError) {
           console.error('Error inserting collection:', collectionError)
         } else {
-          // Check if loan should be closed (remaining balance = 0)
-          if (remainingBalance <= 0) {
+          // Check if loan should be closed (with Rs. 5 tolerance)
+          if (remainingBalance <= 5) {
             const { error: closeError } = await supabase
               .from('loans')
-              .update({ status: 'closed' })
+              .update({ status: 'closed', updated_at: new Date().toISOString() })
               .eq('id', loanId)
             
             if (closeError) {

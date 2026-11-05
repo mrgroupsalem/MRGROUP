@@ -20,12 +20,19 @@ import {
   Check,
   AlertCircle,
 } from 'lucide-react'
-import { Loan, Customer, Employee } from '@/types'
+import { Loan, Customer, Employee, Collection } from '@/types'
 import { supabase } from '@/lib/supabase'
 import { formatCurrency } from '@/lib/utils'
 import PhotoLightbox from './ui/PhotoLightbox'
 import { isDateOnBatchDay, calculateEndDate, generateDueSchedule, formatDueDate } from '@/lib/dueSchedule'
 import { getNextCustomerIdForTeamLeader } from '@/lib/customerIdGenerator'
+import { canCloseLoan, LoanCloseValidationResult } from '@/lib/loanValidation'
+import {
+  ALLOWED_LOAN_COLUMNS,
+  ALLOWED_CUSTOMER_COLUMNS,
+  sanitizePayload,
+  extractFailingColumnFromError,
+} from '@/lib/payloadWhitelist'
 
 interface EditLoanFormProps {
   loan: Loan
@@ -33,6 +40,7 @@ interface EditLoanFormProps {
   isOpen: boolean
   onClose: () => void
   onSaveSuccess: () => void
+  onGoToCollect?: (loan: Loan) => void
 }
 
 const POPULAR_BANKS = [
@@ -79,6 +87,7 @@ export default function EditLoanForm({
   isOpen,
   onClose,
   onSaveSuccess,
+  onGoToCollect,
 }: EditLoanFormProps) {
   const initialCustomer = loan.customer || ({} as Partial<Customer>)
 
@@ -119,10 +128,16 @@ export default function EditLoanForm({
     customer_bank_name: loan.customer_bank_name || '',
     account_number: loan.account_number || '',
     ifsc_code: loan.ifsc_code || '',
+
+    // E) Loan Status
+    status: ((loan.status || 'active').toLowerCase()) as 'active' | 'pending' | 'closed',
   })
 
   // Track initial values to detect changed fields
   const [initialDataSnapshot] = useState({ ...formData })
+  const [initialStatus] = useState<'active' | 'pending' | 'closed'>(
+    ((loan.status || 'active').toLowerCase()) as any
+  )
 
   // Photo state
   const existingPhoto = (initialCustomer as any).photo_url || (initialCustomer as any).profile_photo || null
@@ -136,7 +151,11 @@ export default function EditLoanForm({
   const [isSaving, setIsSaving] = useState(false)
   const [saveSuccess, setSaveSuccess] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
+  const [toastMessage, setToastMessage] = useState<string | null>(null)
   const [existingPaymentsCount, setExistingPaymentsCount] = useState<number>(0)
+  const [loanCollections, setLoanCollections] = useState<Collection[]>([])
+  const [closeWarning, setCloseWarning] = useState<LoanCloseValidationResult | null>(null)
+  const [shakeKey, setShakeKey] = useState<number>(0)
   const [showFinancialWarning, setShowFinancialWarning] = useState<boolean>(false)
   const [locationLoading, setLocationLoading] = useState(false)
   const [locationSuccess, setLocationSuccess] = useState<string | null>(null)
@@ -153,21 +172,62 @@ export default function EditLoanForm({
     success: '',
   })
 
-  // Check if loan has payments in database
+  // Check if loan has payments in database and cache collections for validation
   useEffect(() => {
     if (!loan?.id) return
     const fetchPayments = async () => {
       const { data, count } = await supabase
         .from('collections')
-        .select('id, amount_collected', { count: 'exact' })
+        .select('*', { count: 'exact' })
         .eq('loan_id', loan.id)
 
+      if (data) {
+        setLoanCollections(data as Collection[])
+      }
       if (count && count > 0) {
         setExistingPaymentsCount(count)
       }
     }
     fetchPayments()
   }, [loan?.id])
+
+  // Status Selector Handler with Rs. 5 tolerance validation and Reopen confirmation
+  const handleStatusSelect = (targetStatus: 'active' | 'pending' | 'closed') => {
+    if (targetStatus === formData.status) return
+
+    // 1. If selecting 'closed': strict rule check
+    if (targetStatus === 'closed') {
+      const currentLoanState: Partial<Loan> & { id: string } = {
+        ...loan,
+        amount: Number(formData.amount) || loan.amount,
+        interest_rate: formData.interest_rate,
+        number_of_weeks: parseInt(formData.number_of_weeks) || loan.number_of_weeks,
+        start_date: formData.start_date,
+        end_date: formData.end_date,
+        weekly_batch: formData.weekly_batch,
+      }
+
+      const validation = canCloseLoan(currentLoanState, loanCollections)
+      if (!validation.canClose) {
+        setCloseWarning(validation)
+        setShakeKey((k) => k + 1)
+        return
+      } else {
+        setCloseWarning(null)
+        setFormData((prev) => ({ ...prev, status: 'closed' }))
+        return
+      }
+    }
+
+    // 2. If previously closed loan is being reopened to 'active' or 'pending'
+    if (initialStatus === 'closed') {
+      const confirmed = window.confirm('This loan will move back to the Loans list.')
+      if (!confirmed) return
+    }
+
+    setCloseWarning(null)
+    setFormData((prev) => ({ ...prev, status: targetStatus }))
+  }
 
   // Recalculate end date and rate when weeks or start date changes
   const handleWeeksChange = (weeksStr: string) => {
@@ -370,6 +430,26 @@ export default function EditLoanForm({
       return
     }
 
+    // Strict loan closure validation if saving as closed
+    if (formData.status === 'closed') {
+      const currentLoanState: Partial<Loan> & { id: string } = {
+        ...loan,
+        amount: numAmount,
+        interest_rate: formData.interest_rate,
+        number_of_weeks: numWeeks,
+        start_date: formData.start_date,
+        end_date: formData.end_date,
+        weekly_batch: formData.weekly_batch,
+      }
+      const validation = canCloseLoan(currentLoanState, loanCollections)
+      if (!validation.canClose) {
+        setCloseWarning(validation)
+        setShakeKey((k) => k + 1)
+        setSaveError(validation.reason || 'Cannot close loan with outstanding balance.')
+        return
+      }
+    }
+
     setIsSaving(true)
     setSaveError(null)
 
@@ -395,60 +475,111 @@ export default function EditLoanForm({
       // 1. Update Customers Table
       const customerId = initialCustomer.id || loan.customer_id
       if (customerId) {
+        const rawCustomerData = {
+          name: formData.customer_name,
+          phone: formData.mobile_number,
+          customer_id_display: formData.customer_id_display || undefined,
+          relationship: formData.relationship || undefined,
+          aadhaar_number: formData.aadhaar_number || undefined,
+          pan_number: formData.pan_number ? formData.pan_number.toUpperCase() : undefined,
+          address: formData.address,
+          latitude: formData.latitude ? parseFloat(formData.latitude) : undefined,
+          longitude: formData.longitude ? parseFloat(formData.longitude) : undefined,
+          additional_mobile_1: formData.additional_mobile_1 || undefined,
+          additional_mobile_1_name: formData.additional_mobile_1_name || undefined,
+          additional_mobile_1_relationship: formData.additional_mobile_1_relationship || undefined,
+          additional_mobile_2: formData.additional_mobile_2 || undefined,
+          additional_mobile_2_name: formData.additional_mobile_2_name || undefined,
+          additional_mobile_2_relationship: formData.additional_mobile_2_relationship || undefined,
+          photo_url: finalPhotoUrl,
+          updated_at: new Date().toISOString(),
+        }
+        const customerPayload = sanitizePayload(rawCustomerData, ALLOWED_CUSTOMER_COLUMNS)
         const { error: custErr } = await supabase
           .from('customers')
-          .update({
-            name: formData.customer_name,
-            phone: formData.mobile_number,
-            customer_id_display: formData.customer_id_display || undefined,
-            relationship: formData.relationship || undefined,
-            aadhaar_number: formData.aadhaar_number || undefined,
-            pan_number: formData.pan_number ? formData.pan_number.toUpperCase() : undefined,
-            address: formData.address,
-            latitude: formData.latitude ? parseFloat(formData.latitude) : undefined,
-            longitude: formData.longitude ? parseFloat(formData.longitude) : undefined,
-            additional_mobile_1: formData.additional_mobile_1 || undefined,
-            additional_mobile_1_name: formData.additional_mobile_1_name || undefined,
-            additional_mobile_1_relationship: formData.additional_mobile_1_relationship || undefined,
-            additional_mobile_2: formData.additional_mobile_2 || undefined,
-            additional_mobile_2_name: formData.additional_mobile_2_name || undefined,
-            additional_mobile_2_relationship: formData.additional_mobile_2_relationship || undefined,
-            photo_url: finalPhotoUrl,
-          })
+          .update(customerPayload)
           .eq('id', customerId)
 
-        if (custErr) throw custErr
+        if (custErr) {
+          const failingCol = extractFailingColumnFromError(custErr)
+          if (failingCol) {
+            throw new Error(`Customer table error: Column '${failingCol}' not found in database schema cache. (${custErr.message})`)
+          }
+          throw custErr
+        }
       }
 
       // 2. Update Loans Table
+      const rawLoanData: Record<string, any> = {
+        amount: numAmount,
+        interest_rate: formData.interest_rate,
+        number_of_weeks: numWeeks,
+        number_of_members: parseInt(formData.number_of_members) || 1,
+        team_leader_id: formData.team_leader_id,
+        weekly_batch: formData.weekly_batch,
+        loan_purpose: formData.loan_purpose,
+        start_date: formData.start_date,
+        end_date: formData.end_date,
+        status: formData.status,
+        updated_at: new Date().toISOString(),
+        customer_bank_name: formData.customer_bank_name || undefined,
+        account_number: formData.account_number || undefined,
+        ifsc_code: formData.ifsc_code ? formData.ifsc_code.toUpperCase() : undefined,
+      }
+      const loanPayload = sanitizePayload(rawLoanData, ALLOWED_LOAN_COLUMNS)
+
       const { error: loanErr } = await supabase
         .from('loans')
-        .update({
-          amount: numAmount,
-          interest_rate: formData.interest_rate,
-          number_of_weeks: numWeeks,
-          number_of_members: parseInt(formData.number_of_members) || 1,
-          team_leader_id: formData.team_leader_id,
-          weekly_batch: formData.weekly_batch,
-          loan_purpose: formData.loan_purpose,
-          start_date: formData.start_date,
-          end_date: formData.end_date,
-          customer_bank_name: formData.customer_bank_name || undefined,
-          account_number: formData.account_number || undefined,
-          ifsc_code: formData.ifsc_code ? formData.ifsc_code.toUpperCase() : undefined,
-        })
+        .update(loanPayload)
         .eq('id', loan.id)
 
-      if (loanErr) throw loanErr
+      if (loanErr) {
+        const failingCol = extractFailingColumnFromError(loanErr)
+        if (failingCol) {
+          throw new Error(`Loans table error: Column '${failingCol}' not found in database schema cache. (${loanErr.message})`)
+        }
+        throw loanErr
+      }
+
+      // Determine feedback toast
+      const loanIdentifier = loan.loan_id_display || `LN-${loan.id.slice(0, 6)}`
+      let toast = `Loan ${loanIdentifier} updated successfully`
+      if (formData.status === 'closed' && initialStatus !== 'closed') {
+        toast = `Loan ${loanIdentifier} moved to Closed Loans`
+      } else if (initialStatus === 'closed' && formData.status !== 'closed') {
+        toast = `Loan ${loanIdentifier} moved to Loans list`
+      }
+      setToastMessage(toast)
 
       // Broadcast update across active tabs
       try {
         const bc = new BroadcastChannel('collections')
+        bc.postMessage({
+          type: 'loan-status-changed',
+          loanId: loan.id,
+          newStatus: formData.status,
+          oldStatus: initialStatus,
+          customerId: loan.customer_id,
+          timestamp: new Date().toISOString(),
+        })
         bc.postMessage({ type: 'loan-updated', loanId: loan.id })
         bc.close()
       } catch {
         // BroadcastChannel may not be supported in some environments
       }
+
+      // In-memory DOM custom events for instant query invalidation
+      window.dispatchEvent(
+        new CustomEvent('loan-status-updated', {
+          detail: {
+            loanId: loan.id,
+            newStatus: formData.status,
+            oldStatus: initialStatus,
+            customerId: loan.customer_id,
+          },
+        })
+      )
+      window.dispatchEvent(new CustomEvent('refresh-loans-data'))
 
       setSaveSuccess(true)
       setTimeout(() => {
@@ -457,7 +588,12 @@ export default function EditLoanForm({
       }, 1000)
     } catch (err: any) {
       console.error('Failed to update loan:', err)
-      setSaveError(err.message || 'Failed to save changes. Please try again.')
+      const failingCol = extractFailingColumnFromError(err)
+      if (failingCol) {
+        setSaveError(`Database column error: Column '${failingCol}' not found in database schema cache. (${err.message})`)
+      } else {
+        setSaveError(err.message || 'Failed to save changes. Please try again.')
+      }
     } finally {
       setIsSaving(false)
     }
@@ -531,6 +667,14 @@ export default function EditLoanForm({
             >
               I Understand
             </button>
+          </div>
+        )}
+
+        {/* SUCCESS NOTIFICATION */}
+        {saveSuccess && (
+          <div className="p-4 bg-emerald-600 text-white flex items-center justify-center gap-2 text-xs font-black animate-slide-up-hint flex-shrink-0 shadow-md">
+            <CheckCircle2 className="w-4 h-4 text-emerald-200" />
+            <span>{toastMessage || 'Saved Successfully!'}</span>
           </div>
         )}
 
@@ -826,6 +970,135 @@ export default function EditLoanForm({
               <h4 className="text-sm font-black text-slate-900 uppercase tracking-wider">
                 C) Loan Information
               </h4>
+            </div>
+
+            {/* Loan Status Selector (Admin Only Segmented Control) */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="font-bold text-slate-800 block text-xs">
+                  Loan Status <span className="text-rose-500">*</span>
+                </label>
+                <span className="text-[11px] text-slate-500">
+                  Current Saved: <strong className="uppercase text-slate-700 tracking-wider font-bold">{initialStatus}</strong>
+                </span>
+              </div>
+
+              {/* 3-Pill Segmented Control with min 44px tap targets */}
+              <div className="grid grid-cols-3 gap-2 p-1.5 bg-slate-200/80 rounded-2xl border border-slate-200">
+                {/* Active Pill */}
+                <button
+                  type="button"
+                  onClick={() => handleStatusSelect('active')}
+                  className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-2 touch-manipulation cursor-pointer ${
+                    formData.status === 'active'
+                      ? 'bg-emerald-600 text-white shadow-md ring-2 ring-emerald-500/40 active:scale-95'
+                      : 'bg-white/80 text-emerald-800 hover:bg-white border border-emerald-200/80 shadow-xs'
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      formData.status === 'active' ? 'bg-white' : 'bg-emerald-500'
+                    }`}
+                  />
+                  <span>Active</span>
+                </button>
+
+                {/* Pending Pill */}
+                <button
+                  type="button"
+                  onClick={() => handleStatusSelect('pending')}
+                  className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-2 touch-manipulation cursor-pointer ${
+                    formData.status === 'pending'
+                      ? 'bg-amber-500 text-white shadow-md ring-2 ring-amber-500/40 active:scale-95'
+                      : 'bg-white/80 text-amber-800 hover:bg-white border border-amber-200/80 shadow-xs'
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      formData.status === 'pending' ? 'bg-white' : 'bg-amber-500'
+                    }`}
+                  />
+                  <span>Pending</span>
+                </button>
+
+                {/* Closed Pill */}
+                <button
+                  type="button"
+                  onClick={() => handleStatusSelect('closed')}
+                  className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-2 touch-manipulation cursor-pointer ${
+                    formData.status === 'closed'
+                      ? 'bg-slate-700 text-white shadow-md ring-2 ring-slate-600/40 active:scale-95'
+                      : 'bg-white/80 text-slate-700 hover:bg-white border border-slate-300 shadow-xs'
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      formData.status === 'closed' ? 'bg-white' : 'bg-slate-400'
+                    }`}
+                  />
+                  <span>Closed</span>
+                </button>
+              </div>
+
+              {/* Reopening Indicator Banner */}
+              {initialStatus === 'closed' && (formData.status === 'active' || formData.status === 'pending') && (
+                <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 flex items-center gap-2 animate-slide-up-hint">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+                  <span>
+                    <strong>Reopening Loan:</strong> Saving will move this loan back to the Loans list as{' '}
+                    <strong className="uppercase">{formData.status}</strong>.
+                  </span>
+                </div>
+              )}
+
+              {/* Close-Blocked Warning Card */}
+              {closeWarning && (
+                <div
+                  key={shakeKey}
+                  className="p-4 rounded-2xl bg-rose-50 border-2 border-rose-300 text-rose-950 shadow-md animate-shake-glow animate-slide-up-hint space-y-3"
+                >
+                  <div className="flex items-start gap-3">
+                    <div className="w-8 h-8 rounded-xl bg-rose-100 border border-rose-300 flex items-center justify-center text-rose-600 flex-shrink-0 mt-0.5">
+                      <AlertTriangle className="w-4 h-4" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <h5 className="text-xs font-black uppercase tracking-wider text-rose-800">
+                        Cannot Close Loan · Outstanding Balance
+                      </h5>
+                      <p className="text-xs font-semibold text-rose-950 mt-1 leading-relaxed">
+                        Cannot close. Total payable ₹{closeWarning.totalPayable.toLocaleString('en-IN')} · Collected ₹{closeWarning.totalCollected.toLocaleString('en-IN')} · Balance ₹{closeWarning.balance.toLocaleString('en-IN')} · {closeWarning.pendingDuesCount} {closeWarning.pendingDuesCount === 1 ? 'due' : 'dues'} pending
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-rose-200">
+                    <button
+                      type="button"
+                      onClick={() => setCloseWarning(null)}
+                      className="min-h-[40px] px-3.5 py-1.5 rounded-xl border border-rose-300 text-rose-700 hover:bg-rose-100 text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onGoToCollect) {
+                          onGoToCollect(loan)
+                        }
+                        window.dispatchEvent(
+                          new CustomEvent('open-quick-collect-for-loan', {
+                            detail: { loanId: loan.id, customerId: loan.customer_id },
+                          })
+                        )
+                        onClose()
+                      }}
+                      className="min-h-[40px] px-4 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <span>Go to Collect Payment</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">

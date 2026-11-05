@@ -287,8 +287,16 @@ export function usePendingCollections() {
       })
       .subscribe()
 
+    const handleStatusUpdated = () => {
+      fetchData()
+    }
+    window.addEventListener('loan-status-updated', handleStatusUpdated)
+    window.addEventListener('refresh-loans-data', handleStatusUpdated)
+
     return () => {
       if (bc) bc.close()
+      window.removeEventListener('loan-status-updated', handleStatusUpdated)
+      window.removeEventListener('refresh-loans-data', handleStatusUpdated)
       clearInterval(interval)
       supabase.removeChannel(channel)
     }

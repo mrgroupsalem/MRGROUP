@@ -84,9 +84,9 @@ export default function QuickCollectModal({
 
       if (insertError) throw insertError
 
-      // 4. If loan is fully paid off, close it
-      if (remainingBalance <= 0) {
-        await supabase.from('loans').update({ status: 'closed' }).eq('id', loan.id)
+      // 4. If loan is fully paid off (with Rs. 5 tolerance), close it
+      if (remainingBalance <= 5) {
+        await supabase.from('loans').update({ status: 'closed', updated_at: new Date().toISOString() }).eq('id', loan.id)
       }
 
       // 5. Remove or decrement from pending_customers table

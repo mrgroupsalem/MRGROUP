@@ -175,6 +175,10 @@ export function CustomerProfileProvider({ children }: { children: React.ReactNod
               invalidateCustomerProfileCache(activeCustomerId)
             }
           }}
+          onGoToCollect={(loan) => {
+            setEditingLoan(null)
+            handleCollectPayment(loan as any)
+          }}
         />
       )}
     </CustomerProfileContext.Provider>
